@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>海投简历助手 - 稳定版</title>
+    
+    <!-- 加载核心库 -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 图标库 -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://unpkg.com/lucide-react@latest"></script>
+    <!-- Excel 导出库 -->
+    <script src="https://unpkg.com/xlsx/dist/xlsx.full.min.js"></script>
+
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <style>
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: #F5F5F7;
+            color: #1D1D1F;
+            margin: 0;
+            padding: 0;
+        }
+        .loading-screen {
+            position: fixed;
+            inset: 0;
+            background: white;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 9999;
+            transition: opacity 0.5s;
+        }
+        .error-screen {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: #FFF5F5;
+            padding: 2rem;
+            color: #C53030;
+            z-index: 10000;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+        }
+        /* 简单的渐入效果，代替复杂的 framer-motion UMD 冲突 */
+        .fade-in {
+            animation: fadeIn 0.6s ease-out forwards;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+    </style>
+    
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    borderRadius: { '4xl': '2rem' }
+                }
+            }
+        }
+    </script>
+</head>
+<body>
+    <!-- 状态层 -->
+    <div id="loading" class="loading-screen">
+        <div class="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mb-4"></div>
+        <p class="text-gray-500 font-medium tracking-tight">正在加载智能助手...</p>
+    </div>
+    <div id="error-screen" class="error-screen">
+        <h1 class="text-2xl font-bold mb-4">哎呀，程序启动失败了</h1>
+        <p id="error-message" class="max-w-md bg-white p-4 rounded-xl border border-red-200 text-sm font-mono"></p>
+        <button onclick="location.reload()" class="mt-6 px-6 py-2 bg-red-600 text-white rounded-full font-bold">重试一次</button>
+    </div>
+
+    <!-- 挂载点 -->
+    <div id="root"></div>
+
+    <script type="text/babel">
+        // 安全获取 Lucide 图标组件
+        function getIcon(name) {
+            try {
+                return LucideReact[name] || LucideReact.HelpCircle;
+            } catch (e) {
+                return () => <span className="w-5 h-5 bg-gray-200 rounded"></span>;
+            }
+        }
+
+        const { useState, useEffect, useRef, useMemo } = React;
+        
+        // 关键组件
+        const App = () => {
+            const [applications, setApplications] = useState([]);
+            const [isProcessing, setIsProcessing] = useState(false);
+            const [error, setError] = useState(null);
+            const [activeQuote, setActiveQuote] = useState(0);
+            const [searchQuery, setSearchQuery] = useState('');
+            const [statusFilter, setStatusFilter] = useState('All');
+            const [selectedIds, setSelectedIds] = useState(new Set());
+            const [sortConfig, setSortConfig] = useState({ key: 'createdAt', direction: 'desc' });
+            const [editingNotesId, setEditingNotesId] = useState(null);
+            const [tempNotes, setTempNotes] = useState('');
+            const fileInputRef = useRef(null);
+
+            // 配置
+            const CONFIG = {
+                GEMINI_API_KEY: "AIzaSyASvP_nojq0iAt4lA1xXlYxG3ua4TTUw2Y",
+                STORAGE_KEY: 'resume_tracker_standalone_v2'
+            };
+
+            const MOTIVATIONAL_QUOTES = [
+                "每一次拒绝，都是在为那个最适合你的 Offer 腾出位置。",
+                "找工作是一场持久战，暂时的静默不代表失败，而是厚积薄发。",
+                "你投出的每一份简历，都是向未来许下的一个愿望。",
+                "焦虑是因为你在进步。休息一下，明天又是新的开始。",
+                "优秀的你，只是还在等待那个懂你的伯乐。"
+            ];
+
+            // 图标定义 (解构可能会在老版本浏览器导致白屏，这里保险处理)
+            const Icons = {
+                Briefcase: getIcon('Briefcase'),
+                Trash2: getIcon('Trash2'),
+                ImageIcon: getIcon('Image'),
+                Loader2: getIcon('Loader2'),
+                Sparkles: getIcon('Sparkles'),
+                Quote: getIcon('Quote'),
+                Search: getIcon('Search'),
+                Filter: getIcon('Filter'),
+                History: getIcon('History'),
+                Building2: getIcon('Building2'),
+                Calendar: getIcon('Calendar'),
+                CheckSquare: getIcon('CheckSquare'),
+                Square: getIcon('Square'),
+                ChevronUp: getIcon('ChevronUp'),
+                ChevronDown: getIcon('ChevronDown'),
+                ChevronsUpDown: getIcon('ChevronsUpDown'),
+                Pencil: getIcon('Pencil'),
+                ExternalLink: getIcon('ExternalLink'),
+                X: getIcon('X'),
+                AlertCircle: getIcon('AlertCircle')
+            };
+
+            // 数据持久化
+            useEffect(() => {
+                const savedData = localStorage.getItem(CONFIG.STORAGE_KEY);
+                if (savedData) {
+                    try { setApplications(JSON.parse(savedData)); } catch (e) { console.error(e); }
+                }
+                // 隐藏加载屏
+                document.getElementById('loading').style.opacity = '0';
+                setTimeout(() => document.getElementById('loading').style.display = 'none', 500);
+            }, []);
+
+            useEffect(() => {
+                localStorage.setItem(CONFIG.STORAGE_KEY, JSON.stringify(applications));
+            }, [applications]);
+
+            useEffect(() => {
+                const interval = setInterval(() => {
+                    setActiveQuote(p => (p + 1) % MOTIVATIONAL_QUOTES.length);
+                }, 8000);
+                return () => clearInterval(interval);
+            }, []);
+
+            // 过滤与排序
+            const processedList = useMemo(() => {
+                let list = applications.filter(app => {
+                    const search = searchQuery.toLowerCase();
+                    const matchesSearch = app.company.toLowerCase().includes(search) || 
+                                          app.position.toLowerCase().includes(search) ||
+                                          (app.notes || '').toLowerCase().includes(search);
+                    const matchesStatus = statusFilter === 'All' || app.status === statusFilter;
+                    return matchesSearch && matchesStatus;
+                });
+                if (sortConfig.key) {
+                    list.sort((a, b) => {
+                        const av = a[sortConfig.key];
+                        const bv = b[sortConfig.key];
+                        if (av < bv) return sortConfig.direction === 'asc' ? -1 : 1;
+                        if (av > bv) return sortConfig.direction === 'asc' ? 1 : -1;
+                        return 0;
+                    });
+                }
+                return list;
+            }, [applications, searchQuery, statusFilter, sortConfig]);
+
+            // 方法
+            const exportExcel = () => {
+                if (applications.length === 0) return alert('没有数据可导出');
+                const ws = XLSX.utils.json_to_sheet(applications.map(a => ({
+                    '公司': a.company, '职位': a.position, '日期': a.date, '状态': a.status, '备注': a.notes
+                })));
+                const wb = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(wb, ws, "简历跟踪");
+                XLSX.writeFile(wb, `简历记录_${new Date().toLocaleDateString()}.xlsx`);
+            };
+
+            const toggleBatchSelection = (id) => {
+                const n = new Set(selectedIds);
+                if (n.has(id)) n.delete(id); else n.add(id);
+                setSelectedIds(n);
+            };
+
+            const handleFileUpload = async (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                setIsProcessing(true);
+                setError(null);
+                try {
+                    const reader = new FileReader();
+                    reader.onload = async () => {
+                        const base64 = reader.result.split(',')[1];
+                        const data = await callAI(base64, file.type, CONFIG.GEMINI_API_KEY);
+                        const newApp = {
+                            id: Math.random().toString(36).substr(2, 9), // Fallback UUID
+                            company: data.company || '未知公司',
+                            position: data.position || '未知职位',
+                            date: data.date || new Date().toISOString().split('T')[0],
+                            status: data.status || 'Pending',
+                            notes: data.notes || '',
+                            createdAt: Date.now()
+                        };
+                        setApplications(p => [newApp, ...p]);
+                    };
+                    reader.readAsDataURL(file);
+                } catch (err) {
+                    setError('识别失败: ' + err.message);
+                } finally {
+                    setIsProcessing(false);
+                }
+            };
+
+            const SortStatusIcon = ({ col }) => {
+                if (sortConfig.key !== col) return <Icons.ChevronsUpDown className="w-3 h-3 opacity-30" />;
+                return sortConfig.direction === 'asc' ? <Icons.ChevronUp className="w-3 h-3 text-blue-600" /> : <Icons.ChevronDown className="w-3 h-3 text-blue-600" />;
+            };
+
+            return (
+                <div className="min-h-screen pb-20">
+                    <nav className="bg-white border-b border-gray-200 px-6 h-16 flex items-center justify-between sticky top-0 z-50">
+                        <div className="flex items-center gap-2">
+                            <div className="w-8 h-8 bg-black rounded-lg flex items-center justify-center">
+                                <Icons.Briefcase className="text-white w-5 h-5" />
+                            </div>
+                            <span className="text-xl font-bold">海投简历助手</span>
+                        </div>
+                        <span className="text-xs text-gray-400 font-medium">Standalone v2 稳定版</span>
+                    </nav>
+
+                    <main className="max-w-5xl mx-auto px-6 py-12">
+                        <section className="mb-12 flex flex-col md:flex-row justify-between items-end gap-6 fade-in">
+                            <div>
+                                <h2 className="text-4xl font-extrabold mb-2">管理您的<span className="text-blue-600">投递记录</span></h2>
+                                <p className="text-gray-500">上传截图，AI 自动提取关键信息入库。</p>
+                            </div>
+                            <div>
+                                <input type="file" className="hidden" ref={fileInputRef} onChange={handleFileUpload} accept="image/*" />
+                                <button 
+                                    onClick={() => fileInputRef.current.click()}
+                                    disabled={isProcessing}
+                                    className={`px-8 py-4 rounded-full font-bold flex items-center gap-3 shadow-xl transition-all ${isProcessing ? 'bg-gray-100 text-gray-400' : 'bg-black text-white hover:scale-105 active:scale-95'}`}
+                                >
+                                    {isProcessing ? <Icons.Loader2 className="w-5 h-5 animate-spin" /> : <Icons.ImageIcon className="w-5 h-5" />}
+                                    {isProcessing ? '正在处理...' : '上传记录识别'}
+                                </button>
+                            </div>
+                        </section>
+
+                        {!applications.some(a => a.status === 'Offer') && applications.length > 0 && (
+                            <div className="mb-10 bg-blue-600 rounded-4xl p-8 text-white relative overflow-hidden fade-in">
+                                <div className="relative z-10">
+                                    <div className="flex items-center gap-2 mb-3 bg-white/20 w-fit px-3 py-1 rounded-full text-xs font-bold">
+                                        <Icons.Sparkles className="w-3 h-3" /> 加油
+                                    </div>
+                                    <p className="text-2xl font-bold mb-1">" {MOTIVATIONAL_QUOTES[activeQuote]} "</p>
+                                </div>
+                                <Icons.Quote className="absolute right-[-20px] bottom-[-20px] opacity-10" size={180} />
+                            </div>
+                        )}
+
+                        {error && (
+                            <div className="mb-8 p-4 bg-red-50 text-red-600 rounded-2xl flex items-center gap-3 border border-red-100 fade-in">
+                                <Icons.AlertCircle className="w-5 h-5" />
+                                <span className="text-sm font-bold flex-1">{error}</span>
+                                <button onClick={() => setError(null)}><Icons.X className="w-4 h-4" /></button>
+                            </div>
+                        )}
+
+                        <div className="bg-white rounded-4xl border border-gray-200 overflow-hidden shadow-sm fade-in">
+                            <div className="p-6 border-b border-gray-100">
+                                <div className="flex flex-col md:flex-row justify-between gap-4 mb-6">
+                                    <div className="flex items-center gap-2 text-gray-400 font-bold text-xs uppercase tracking-widest">
+                                        <Icons.History className="w-4 h-4" /> 投递历史 ({applications.length})
+                                    </div>
+                                    <div className="flex flex-wrap gap-3">
+                                        <button onClick={exportExcel} className="px-4 py-2 bg-white border border-gray-200 rounded-xl text-sm font-bold flex items-center gap-2 hover:bg-gray-50">
+                                            <Icons.ExternalLink className="w-4 h-4 text-blue-600" /> 导出 Excel
+                                        </button>
+                                        <div className="relative">
+                                            <Icons.Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-300 w-4 h-4" />
+                                            <input type="text" placeholder="搜索关键词..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} className="bg-gray-50 rounded-xl py-2 pl-10 pr-4 text-sm w-full outline-none focus:ring-2 focus:ring-blue-100" />
+                                        </div>
+                                        <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="bg-gray-50 rounded-xl px-3 py-2 text-sm font-medium outline-none border-none">
+                                            <option value="All">全部状态</option>
+                                            <option value="Pending">待定</option>
+                                            <option value="Interviewing">面试中</option>
+                                            <option value="Rejected">已拒绝</option>
+                                            <option value="Offer">拿到 Offer</option>
+                                        </select>
+                                    </div>
+                                </div>
+
+                                {selectedIds.size > 0 && (
+                                    <div className="bg-blue-600 rounded-2xl p-4 text-white flex justify-between items-center gap-4">
+                                        <span className="text-sm font-bold">已选 {selectedIds.size} 项</span>
+                                        <div className="flex gap-2">
+                                            <button onClick={() => {if(confirm('确定删除?')) { setApplications(p => p.filter(a => !selectedIds.has(a.id))); setSelectedIds(new Set()); }}} className="bg-white text-blue-600 px-4 py-1.5 rounded-xl text-xs font-bold">批量删除</button>
+                                            <button onClick={() => setSelectedIds(new Set())} className="p-1 hover:bg-white/10 rounded-full"><Icons.X className="w-4 h-4" /></button>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left">
+                                    <thead>
+                                        <tr className="bg-gray-50/50 text-[10px] text-gray-400 font-bold uppercase tracking-widest border-b border-gray-100">
+                                            <th className="px-6 py-4 w-12 text-center">
+                                                <button onClick={() => selectedIds.size === processedList.length ? setSelectedIds(new Set()) : setSelectedIds(new Set(processedList.map(a => a.id)))}>
+                                                    {selectedIds.size > 0 ? <Icons.CheckSquare className="w-4 h-4 text-blue-600" /> : <Icons.Square className="w-4 h-4" />}
+                                                </button>
+                                            </th>
+                                            <th className="px-4 py-4 cursor-pointer" onClick={() => setSortConfig({key: 'company', direction: sortConfig.direction === 'asc' ? 'desc' : 'asc' })}>公司 <SortStatusIcon col="company" /></th>
+                                            <th className="px-6 py-4">职位</th>
+                                            <th className="px-6 py-4 cursor-pointer" onClick={() => setSortConfig({key: 'date', direction: sortConfig.direction === 'asc' ? 'desc' : 'asc' })}>日期 <SortStatusIcon col="date" /></th>
+                                            <th className="px-6 py-4">状态</th>
+                                            <th className="px-6 py-4">备注</th>
+                                            <th className="px-6 py-4 text-right">操作</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-gray-100">
+                                        {processedList.map(app => (
+                                            <tr key={app.id} className={`transition-colors ${selectedIds.has(app.id) ? 'bg-blue-50/30' : 'hover:bg-gray-50/30'}`}>
+                                                <td className="px-6 py-6 text-center">
+                                                    <button onClick={() => toggleBatchSelection(app.id)}>{selectedIds.has(app.id) ? <Icons.CheckSquare className="w-4 h-4 text-blue-600" /> : <Icons.Square className="w-4 h-4 opacity-20" />}</button>
+                                                </td>
+                                                <td className="px-4 py-6 font-bold text-sm">{app.company}</td>
+                                                <td className="px-6 py-6 text-sm text-gray-600">{app.position}</td>
+                                                <td className="px-6 py-6 text-xs text-gray-400">{app.date}</td>
+                                                <td className="px-6 py-6">
+                                                    <select value={app.status} onChange={e => setApplications(p => p.map(a => a.id === app.id ? {...a, status: e.target.value} : a))} className={`text-[10px] font-bold px-3 py-1 rounded-full outline-none appearance-none cursor-pointer ${app.status === 'Offer' ? 'bg-green-100 text-green-700' : 'bg-gray-100'}`}>
+                                                        <option value="Pending">待定</option>
+                                                        <option value="Interviewing">面试中</option>
+                                                        <option value="Rejected">已拒绝</option>
+                                                        <option value="Offer">拿到 Offer</option>
+                                                    </select>
+                                                </td>
+                                                <td className="px-6 py-6">
+                                                    {editingNotesId === app.id ? (
+                                                        <input autoFocus type="text" value={tempNotes} onChange={e => setTempNotes(e.target.value)} onBlur={() => {setApplications(p => p.map(a => a.id === app.id ? {...a, notes: tempNotes} : a)); setEditingNotesId(null);}} onKeyDown={e => e.key === 'Enter' && setEditingNotesId(null)} className="w-24 bg-gray-50 border border-blue-200 rounded px-2 py-1 text-xs" />
+                                                    ) : (
+                                                        <div onClick={() => {setEditingNotesId(app.id); setTempNotes(app.notes);}} className="text-gray-400 text-xs flex items-center gap-2 cursor-pointer group">
+                                                            <span className="truncate max-w-[100px]">{app.notes || '--'}</span>
+                                                            <Icons.Pencil className="w-3 h-3 opacity-0 group-hover:opacity-100" />
+                                                        </div>
+                                                    )}
+                                                </td>
+                                                <td className="px-6 py-6 text-right">
+                                                    <button onClick={() => setApplications(p => p.filter(a => a.id !== app.id))} className="text-gray-300 hover:text-red-500"><Icons.Trash2 className="w-4 h-4" /></button>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </main>
+                </div>
+            );
+        };
+
+        // API 识别函数
+        async function callAI(base64, mimeType, key) {
+            if (!key || key.includes("YOUR")) throw new Error("请在脚本中填写您的 Gemini API Key");
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${key}`;
+            const res = await fetch(url, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    contents: [{ parts: [
+                        { text: "提取并返回JSON: company, position, date, status, notes。不要多余文字。" },
+                        { inline_data: { mime_type: mimeType, data: base64 } }
+                    ]}],
+                    generationConfig: { response_mime_type: "application/json" }
+                })
+            });
+            const json = await res.json();
+            return JSON.parse(json.candidates[0].content.parts[0].text);
+        }
+
+        // 渲染入口
+        try {
+            const root = ReactDOM.createRoot(document.getElementById('root'));
+            root.render(<App />);
+        } catch (e) {
+            document.getElementById('error-screen').style.display = 'flex';
+            document.getElementById('error-message').innerText = e.stack;
+        }
+    </script>
+</body>
+</html>
